@@ -1,0 +1,134 @@
+name: Build APK
+on: [push, workflow_dispatch]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/match/capsule
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.10.1' apply false
+              id 'org.jetbrains.kotlin.android' version '2.1.21' apply false
+          }
+          EOF
+
+          echo 'android.useAndroidX=true' > gradle.properties
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.match.capsule'
+              compileSdk 36
+              defaultConfig {
+                  applicationId 'com.match.capsule'
+                  minSdk 26
+                  targetSdk 36
+                  versionCode 1
+                  versionName '0.1'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies { implementation 'androidx.core:core-ktx:1.17.0' }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+              <application android:label="كبسولة الماتشات"
+                  android:theme="@android:style/Theme.DeviceDefault">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/match/capsule/MainActivity.kt <<'EOF'
+          package com.match.capsule
+
+          import android.app.Activity
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import androidx.core.app.NotificationCompat
+
+          class MainActivity : Activity() {
+              private var home = 0
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val manager = getSystemService(NotificationManager::class.java)
+                  manager.createNotificationChannel(
+                      NotificationChannel("live", "الماتشات", NotificationManager.IMPORTANCE_DEFAULT))
+                  if (Build.VERSION.SDK_INT >= 33)
+                      requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+
+                  val status = TextView(this)
+                  val goal = Button(this).apply { text = "ابدأ الماتش / سجل جول" }
+                  val stop = Button(this).apply { text = "إنهاء" }
+
+                  goal.setOnClickListener {
+                      val score = "$home - 0"
+                      val notification = NotificationCompat.Builder(this, "live")
+                          .setSmallIcon(android.R.drawable.ic_media_play)
+                          .setContentTitle("الأهلي $score الزمالك")
+                          .setContentText("ماتش تجريبي")
+                          .setShortCriticalText(score)
+                          .setOngoing(true)
+                          .setOnlyAlertOnce(true)
+                          .setRequestPromotedOngoing(true)
+                          .build()
+                      manager.notify(1, notification)
+                      home++
+                      status.text = if (Build.VERSION.SDK_INT >= 36)
+                          "Live Updates مسموحة: ${manager.canPostPromotedNotifications()}"
+                      else "أندرويد أقدم من 16"
+                  }
+                  stop.setOnClickListener { manager.cancel(1); home = 0 }
+
+                  setContentView(LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      addView(goal); addView(stop); addView(status)
+                  })
+              }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capsule-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
