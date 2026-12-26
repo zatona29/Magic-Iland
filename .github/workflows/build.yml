@@ -1,0 +1,528 @@
+name: Build APK
+on: [push, workflow_dispatch]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/match/capsule
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.10.1' apply false
+              id 'org.jetbrains.kotlin.android' version '2.1.21' apply false
+          }
+          EOF
+
+          echo 'android.useAndroidX=true' > gradle.properties
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.match.capsule'
+              compileSdk 36
+              defaultConfig {
+                  applicationId 'com.match.capsule'
+                  minSdk 26
+                  targetSdk 36
+                  versionCode 8
+                  versionName '0.8'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies { implementation 'androidx.core:core-ktx:1.17.0' }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+              <application android:label="Soccer Iland" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.DeviceDefault">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".SofaListener" android:exported="true"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService" />
+                      </intent-filter>
+                  </service>
+                  <receiver android:name=".NextReceiver" android:exported="false" />
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/match/capsule/MainActivity.kt <<'EOF'
+          package com.match.capsule
+
+          import android.app.Activity
+          import android.app.NotificationManager
+          import android.content.Intent
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.*
+
+          class MainActivity : Activity() {
+              private lateinit var list: LinearLayout
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  if (Build.VERSION.SDK_INT >= 33)
+                      requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+                  list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  setContentView(LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      fitsSystemWindows = true
+                      addView(button("فعّل قراءة الإشعارات") {
+                          startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                      })
+                      addView(button("تحديث القايمة") { show() })
+                                  addView(button("اسمح بالأنيميشن فوق التطبيقات") {
+                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              android.net.Uri.parse("package:$packageName")))
+                      })
+                      addView(button("⚽ جرّب أنيميشن الجول") {
+                          if (Settings.canDrawOverlays(this@MainActivity))
+                              GoalOverlay.show(this@MainActivity, "AHL 1 - 0 ZAM", null)
+                          else Toast.makeText(this@MainActivity, "اسمح بالظهور فوق التطبيقات الأول", Toast.LENGTH_SHORT).show()
+                      })
+                      addView(button("إخفاء الكبسولة") {
+                          SofaListener.instance?.hide()
+                      })
+                      addView(ScrollView(this@MainActivity).apply { addView(list) })
+                  })
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  show()
+              }
+
+              private fun button(label: String, action: () -> Unit) = Button(this).apply {
+                  text = label
+                  isAllCaps = false
+                  setOnClickListener { action() }
+              }
+
+              private fun show() {
+                  list.removeAllViews()
+                  val prefs = getSharedPreferences("app", MODE_PRIVATE)
+                  val pinned = prefs.getString("pin", null)
+                  fun pick(title: String?) {
+                      prefs.edit().putString("pin", title).apply()
+                      SofaListener.instance?.refresh()
+                      show()
+                  }
+                  list.addView(button(if (pinned == null) "✓ تلقائي (آخر حدث)" else "تلقائي (آخر حدث)") { pick(null) })
+                  for (title in SofaListener.instance?.titles().orEmpty())
+                      list.addView(button(if (title == pinned) "✓ $title" else title) { pick(title) })
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/match/capsule/SofaListener.kt <<'EOF'
+          package com.match.capsule
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.service.notification.NotificationListenerService
+          import android.service.notification.StatusBarNotification
+          import androidx.core.app.NotificationCompat
+          import androidx.core.graphics.drawable.IconCompat
+          import androidx.core.graphics.drawable.toBitmap
+
+          class SofaListener : NotificationListenerService() {
+              companion object { var instance: SofaListener? = null }
+
+              private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
+              private val tick = Runnable {
+                  val ours = getSystemService(NotificationManager::class.java).activeNotifications
+                  if (ours.any { it.id == 1 }) refresh()
+              }
+
+              private var shown: String? = null
+
+              fun next() {
+                  val all = titles().sorted()
+                  if (all.isEmpty()) return
+                  val title = all[(all.indexOf(shown) + 1) % all.size]
+                  getSharedPreferences("app", MODE_PRIVATE).edit().putString("pin", title).apply()
+                  refresh()
+              }
+
+                  fun testGoal() = GoalOverlay.show(this, "AHL 1 - 0 ZAM", null)
+
+              fun hide() {
+                  ticker.removeCallbacksAndMessages(null)
+                  getSystemService(NotificationManager::class.java).cancel(1)
+              }
+
+              private val scoreRegex = Regex("""\[?(\d+)\]?\s*[-–]\s*\[?(\d+)\]?""")
+              private val minuteRegex = Regex("""^(\d+)(?:\+(\d+))?\s*['′’]""")
+
+              override fun onListenerConnected() {
+                  instance = this
+                  refresh()
+              }
+
+              override fun onListenerDisconnected() { instance = null; ticker.removeCallbacks(tick) }
+
+              override fun onNotificationPosted(sbn: StatusBarNotification) {
+                  if (!isMatch(sbn)) return
+                  val pinned = getSharedPreferences("app", MODE_PRIVATE).getString("pin", null)
+                  if (pinned == null || pinned == title(sbn)) show(sbn)
+              }
+
+              private fun matches() = activeNotifications.orEmpty().filter { isMatch(it) }.sortedByDescending { it.postTime }
+
+              fun titles() = matches().map { title(it) }.distinct()
+
+              fun refresh() {
+                  val pinned = getSharedPreferences("app", MODE_PRIVATE).getString("pin", null)
+                  matches().firstOrNull { pinned == null || pinned == title(it) }?.let { show(it) }
+              }
+
+              private fun title(sbn: StatusBarNotification) =
+                  sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+
+              private fun isMatch(sbn: StatusBarNotification) =
+                  sbn.packageName == "com.sofascore.results" &&
+                      (title(sbn).contains(" - ") || title(sbn).contains(" – "))
+
+              // Newest event first, as Sofascore shows them
+              private fun lines(n: Notification): List<String> {
+                  val e = n.extras
+                  val inbox = e.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                  if (inbox != null && inbox.isNotEmpty()) return inbox.map { it.toString() }
+                  val text = e.getCharSequence(Notification.EXTRA_BIG_TEXT)
+                      ?: e.getCharSequence(Notification.EXTRA_TEXT) ?: ""
+                  return text.toString().lines().filter { it.isNotBlank() }
+              }
+
+              private val codes = mapOf(
+                  "Al Ahly" to "AHL", "Zamalek" to "ZAM", "Pyramids" to "PYR", "Al Masry" to "MAS",
+                  "Ismaily" to "ISM", "Manchester United" to "MUN", "Manchester City" to "MCI",
+                  "Liverpool" to "LIV", "Arsenal" to "ARS", "Chelsea" to "CHE", "Tottenham" to "TOT",
+                  "Newcastle United" to "NEW", "Aston Villa" to "AVL", "Crystal Palace" to "CRY",
+                  "Nottingham Forest" to "NFO", "West Ham United" to "WHU", "Real Madrid" to "RMA",
+                  "Barcelona" to "BAR", "Atlético Madrid" to "ATM", "Real Sociedad" to "RSO",
+                  "Real Betis" to "BET", "Bayern München" to "BAY", "Borussia Dortmund" to "BVB",
+                  "Paris Saint-Germain" to "PSG", "Inter" to "INT", "Milan" to "MIL", "Juventus" to "JUV")
+
+              private fun code(name: String) = codes[name]
+                  ?: name.filter { it.isLetter() }.take(3).uppercase()
+
+              private fun show(sbn: StatusBarNotification) {
+                  ticker.removeCallbacksAndMessages(null)
+                  val lines = lines(sbn.notification)
+                  val latest = lines.firstOrNull() ?: return
+                  val finished = latest.contains("finished", true)
+                  val paused = finished || latest.contains("half time", true) || latest.contains("halftime", true)
+                  val found = lines.firstNotNullOfOrNull {
+                      if (it.contains("Goal", true) || it.contains("finished", true) || it.contains("half", true))
+                          scoreRegex.find(it) else null
+                  }
+                  val score = found?.let { "${it.groupValues[1]} - ${it.groupValues[2]}" }
+                      ?: if (lines.any { it.contains("started", true) }) "0 - 0" else "قريب"
+
+                  // Match minute: estimated from the last event that carries one
+                  val minute = minuteRegex.find(latest)?.let {
+                      it.groupValues[1].toInt() + (it.groupValues[2].toIntOrNull() ?: 0)
+                  } ?: if (latest.contains("Match started", true)) 0
+                      else if (latest.contains("2nd half", true) || latest.contains("second half", true)) 45
+                      else null
+
+                  val now = if (minute != null && !paused)
+                      ((System.currentTimeMillis() - sbn.postTime) / 60_000L).toInt() + minute else null
+                  val small = score.replace(" ", "")
+                  val chip = when {
+                      now != null -> "${minOf(now, 130)}' $small"
+                      finished -> "FT $small"
+                      paused -> "HT $small"
+                      else -> small
+                  }
+
+                  val teams = title(sbn).split(" - ", " – ")
+                  val short = if (teams.size == 2)
+                      "${code(teams[0])} $score ${code(teams[1])}" else "${title(sbn)} ($score)"
+                  val logos = sbn.notification.getLargeIcon()?.loadDrawable(this)?.toBitmap()
+
+                  val manager = getSystemService(NotificationManager::class.java)
+                  manager.createNotificationChannel(
+                      NotificationChannel("live", "المتابعة", NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null) })
+                  val b = NotificationCompat.Builder(this, "live")
+                      .setSmallIcon(R.drawable.ic_ball)
+                      .setContentTitle(short)
+                      .setContentText(latest)
+                      .setStyle(NotificationCompat.BigTextStyle().bigText(lines.take(4).joinToString("\n")))
+                      .setContentIntent(sbn.notification.contentIntent)
+                      .setShortCriticalText(chip)
+                      .setOngoing(!finished)
+                      .setOnlyAlertOnce(true)
+                      .setRequestPromotedOngoing(!finished)
+                      .setTimeoutAfter(if (finished) 10 * 60 * 1000L else 3 * 60 * 60 * 1000L)
+                  if (logos != null) {
+                      b.setLargeIcon(logos)
+                      b.setSmallIcon(IconCompat.createWithBitmap(logos))
+                  }
+                  if (minute != null && !paused)
+                      b.setWhen(sbn.postTime - minute * 60_000L).setShowWhen(true).setUsesChronometer(true)
+                  shown = title(sbn)
+                  if (titles().size > 1) b.addAction(0, "التالي ⏭", android.app.PendingIntent.getBroadcast(
+                      this, 0, android.content.Intent(this, NextReceiver::class.java),
+                      android.app.PendingIntent.FLAG_IMMUTABLE))
+                  manager.notify(1, b.build())
+
+                  val prefs = getSharedPreferences("app", MODE_PRIVATE)
+                  val key = "score:${title(sbn)}"
+                  if (latest.contains("Goal", true) && prefs.getString(key, null) != score &&
+                      System.currentTimeMillis() - sbn.postTime < 3 * 60_000L) {
+                      // A heads-up popup would cover the animation, so only use it without the overlay
+                      val goals = if (android.provider.Settings.canDrawOverlays(this)) "goals_quiet" else "goals"
+                      manager.createNotificationChannel(
+                          NotificationChannel(goals, "الأجوال", if (goals == "goals") NotificationManager.IMPORTANCE_HIGH
+                              else NotificationManager.IMPORTANCE_DEFAULT)
+                              .apply { enableVibration(true) })
+                      manager.notify(2, NotificationCompat.Builder(this, goals)
+                          .setSmallIcon(R.drawable.ic_ball)
+                          .setContentTitle("⚽ جووول! $short")
+                          .setLargeIcon(logos)
+                          .setContentText(latest)
+                          .setAutoCancel(true)
+                          .setTimeoutAfter(20_000L)
+                          .build())
+                      GoalOverlay.show(this, short, logos)
+                  }
+                  prefs.edit().putString(key, score).apply()
+
+                  ticker.removeCallbacks(tick)
+                  if (now != null && now < 130) ticker.postDelayed(tick, 15_000L)
+              }
+          }
+
+          class NextReceiver : android.content.BroadcastReceiver() {
+              override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+                  SofaListener.instance?.next()
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/match/capsule/GoalOverlay.kt <<'EOF'
+          package com.match.capsule
+
+          import android.animation.Animator
+          import android.animation.AnimatorListenerAdapter
+          import android.animation.ValueAnimator
+          import android.content.Context
+          import android.graphics.*
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+          import android.view.animation.LinearInterpolator
+          import kotlin.math.*
+
+          object GoalOverlay {
+              private var current: View? = null
+
+              fun show(context: Context, title: String, logos: Bitmap?) {
+                  if (!Settings.canDrawOverlays(context) || current != null) return
+                  val app = context.applicationContext
+                  val windows = app.getSystemService(WindowManager::class.java)
+                  val density = app.resources.displayMetrics.density
+                  val view = GoalView(app, title, logos)
+                  val params = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.MATCH_PARENT, (170 * density).toInt(),
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                      PixelFormat.TRANSLUCENT)
+                  params.gravity = Gravity.TOP
+                  params.y = (44 * density).toInt()
+                  params.alpha = 0.95f
+                  windows.addView(view, params)
+                  current = view
+                  ValueAnimator.ofFloat(0f, 4.5f).apply {
+                      duration = 4500
+                      interpolator = LinearInterpolator()
+                      addUpdateListener { view.time = it.animatedValue as Float; view.invalidate() }
+                      addListener(object : AnimatorListenerAdapter() {
+                          override fun onAnimationEnd(animation: Animator) {
+                              windows.removeView(view)
+                              current = null
+                          }
+                      })
+                      start()
+                  }
+              }
+          }
+
+          class GoalView(context: Context, private val title: String, private val logos: Bitmap?) : View(context) {
+              var time = 0f
+              private val d = resources.displayMetrics.density
+              private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+              private fun part(from: Float, to: Float) = ((time - from) / (to - from)).coerceIn(0f, 1f)
+              private fun overshoot(x: Float) = 1f + 2.7f * (x - 1).pow(3) + 1.7f * (x - 1).pow(2)
+
+              override fun onDraw(canvas: Canvas) {
+                  val open = overshoot(part(0f, 0.55f)) * (1f - part(4.0f, 4.5f))
+                  if (open <= 0.01f) return
+                  val cx = width / 2f
+                  val w = (110 * d + 230 * d * open).coerceAtMost(width - 12 * d)
+                  val h = 130 * d * open
+                  val card = RectF(cx - w / 2, 4 * d, cx + w / 2, 4 * d + h)
+                  paint.style = Paint.Style.FILL
+                  paint.color = Color.BLACK
+                  canvas.drawRoundRect(card, 36 * d, 36 * d, paint)
+                  canvas.save()
+                  canvas.clipRect(card)
+
+                  // Net on the right, shaking when the ball hits it
+                  val hit = part(1.3f, 2.0f)
+                  val shake = if (time > 1.3f) sin(hit * 25f) * (1 - hit) * 7 * d else 0f
+                  val netLeft = card.right - 78 * d
+                  paint.color = Color.argb(150, 255, 255, 255)
+                  paint.strokeWidth = 1.2f * d
+                  for (k in 0..6) {
+                      val x = netLeft + k * 10 * d
+                      canvas.drawLine(x, card.top + 22 * d, x + shake, card.top + 100 * d, paint)
+                      val y = card.top + 22 * d + k * 13 * d
+                      canvas.drawLine(netLeft, y, netLeft + 60 * d + shake, y, paint)
+                  }
+
+                  // Ball flying on a curve and spinning
+                  val fly = part(0.35f, 1.3f)
+                  val x = card.left + 28 * d + (netLeft + 30 * d - card.left - 28 * d) * fly + shake
+                  val y = card.top + 90 * d - sin(fly * PI.toFloat() * 0.8f) * 55 * d +
+                      part(1.5f, 2.1f).pow(2) * 40 * d
+                  drawBall(canvas, x, y, 13 * d, fly * 720f)
+
+                  // Confetti burst
+                  val burst = part(1.3f, 2.6f)
+                  if (burst > 0f && burst < 1f) {
+                      val colors = intArrayOf(Color.YELLOW, Color.GREEN, Color.CYAN, Color.MAGENTA, Color.WHITE)
+                      for (k in 0 until 40) {
+                          val angle = k * 2.4f
+                          val reach = (40 + k * 37 % 120) * d * (1 - (1 - burst).pow(2))
+                          paint.color = colors[k % colors.size]
+                          paint.alpha = (255 * (1 - burst)).toInt()
+                          canvas.drawCircle(cx + cos(angle) * reach,
+                              card.centerY() + sin(angle) * reach * 0.5f + burst * burst * 30 * d, 3 * d, paint)
+                      }
+                  }
+
+                  // GOAL! pops in, then the score
+                  val pop = overshoot(part(1.35f, 1.85f))
+                  paint.textAlign = Paint.Align.CENTER
+                  paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
+                  if (time > 1.35f) {
+                      paint.color = Color.rgb(74, 222, 128)
+                      paint.textSize = 44 * d * pop * (1f + 0.05f * sin(time * 10))
+                      paint.setShadowLayer(18 * d, 0f, 0f, Color.rgb(34, 197, 94))
+                      canvas.drawText("GOAL!", cx - 10 * d, card.top + 70 * d, paint)
+                      paint.clearShadowLayer()
+                  }
+                  paint.typeface = Typeface.DEFAULT_BOLD
+                  paint.color = Color.WHITE
+                  paint.alpha = (255 * part(1.8f, 2.3f)).toInt()
+                  paint.textSize = 18 * d
+                  val lift = (1 - part(1.8f, 2.3f)) * 14 * d
+                  canvas.drawText(title, cx, card.top + 114 * d + lift, paint)
+                  logos?.let {
+                      canvas.drawBitmap(it, null,
+                          RectF(card.left + 18 * d, card.top + 18 * d, card.left + 62 * d, card.top + 62 * d), paint)
+                  }
+                  paint.alpha = 255
+                  canvas.restore()
+              }
+
+              private fun drawBall(canvas: Canvas, x: Float, y: Float, r: Float, angle: Float) {
+                  paint.style = Paint.Style.FILL
+                  paint.color = Color.WHITE
+                  canvas.drawCircle(x, y, r, paint)
+                  canvas.save()
+                  canvas.rotate(angle, x, y)
+                  paint.color = Color.BLACK
+                  val path = Path()
+                  for (k in 0..4) {
+                      val a = (k * 72 - 90) * PI.toFloat() / 180
+                      val px = x + cos(a) * r * 0.45f
+                      val py = y + sin(a) * r * 0.45f
+                      if (k == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                      canvas.drawCircle(x + cos(a) * r * 0.85f, y + sin(a) * r * 0.85f, r * 0.14f, paint)
+                  }
+                  path.close()
+                  canvas.drawPath(path, paint)
+                  canvas.restore()
+              }
+          }
+          EOF
+
+          mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_bg" />
+              <foreground android:drawable="@drawable/ic_fg" />
+          </adaptive-icon>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_bg.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <gradient android:angle="270" android:startColor="#16A34A" android:endColor="#064E3B" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_fg.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#000000" android:pathData="M39,26h30a7,7 0 0 1 0,14h-30a7,7 0 0 1 0,-14z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M54,44a20,20 0 1 1 -0.1,0z" />
+              <path android:fillColor="#111111" android:pathData="M54,55L62.6,61.2L59.3,71.3L48.7,71.3L45.4,61.2z" />
+              <path android:strokeColor="#111111" android:strokeWidth="2"
+                  android:pathData="M54,55V45M62.6,61.2L72,58M59.3,71.3L65,80M48.7,71.3L43,80M45.4,61.2L36,58" />
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_ball.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+                  android:pathData="M12,2a10,10 0 1 1 -0.1,0zM12,7.5L16.3,10.6L14.7,15.6L9.3,15.6L7.7,10.6z" />
+          </vector>
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capsule-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
