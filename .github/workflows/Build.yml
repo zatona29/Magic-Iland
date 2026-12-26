@@ -43,8 +43,8 @@ jobs:
                   applicationId 'com.match.capsule'
                   minSdk 26
                   targetSdk 36
-                  versionCode 3
-                  versionName '0.3'
+                  versionCode 4
+                  versionName '0.4'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -103,7 +103,7 @@ jobs:
                       })
                       addView(button("تحديث القايمة") { show() })
                       addView(button("إخفاء الكبسولة") {
-                          getSystemService(NotificationManager::class.java).cancel(1)
+                          SofaListener.instance?.hide()
                       })
                       addView(ScrollView(this@MainActivity).apply { addView(list) })
                   })
@@ -149,6 +149,17 @@ jobs:
           class SofaListener : NotificationListenerService() {
               companion object { var instance: SofaListener? = null }
 
+              private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
+              private val tick = Runnable {
+                  val ours = getSystemService(NotificationManager::class.java).activeNotifications
+                  if (ours.any { it.id == 1 }) refresh()
+              }
+
+              fun hide() {
+                  ticker.removeCallbacks(tick)
+                  getSystemService(NotificationManager::class.java).cancel(1)
+              }
+
               private val scoreRegex = Regex("""\[?(\d+)\]?\s*[-–]\s*\[?(\d+)\]?""")
               private val minuteRegex = Regex("""^(\d+)(?:\+(\d+))?\s*['′’]""")
 
@@ -157,7 +168,7 @@ jobs:
                   refresh()
               }
 
-              override fun onListenerDisconnected() { instance = null }
+              override fun onListenerDisconnected() { instance = null; ticker.removeCallbacks(tick) }
 
               override fun onNotificationPosted(sbn: StatusBarNotification) {
                   if (!isMatch(sbn)) return
@@ -210,6 +221,16 @@ jobs:
                       else if (latest.contains("2nd half", true) || latest.contains("second half", true)) 45
                       else null
 
+                  val now = if (minute != null && !paused)
+                      ((System.currentTimeMillis() - sbn.postTime) / 60_000L).toInt() + minute else null
+                  val small = score.replace(" ", "")
+                  val chip = when {
+                      now != null -> "${minOf(now, 130)}' $small"
+                      finished -> "FT $small"
+                      paused -> "HT $small"
+                      else -> small
+                  }
+
                   val manager = getSystemService(NotificationManager::class.java)
                   manager.createNotificationChannel(
                       NotificationChannel("live", "المتابعة", NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null) })
@@ -219,7 +240,7 @@ jobs:
                       .setContentText(latest)
                       .setStyle(NotificationCompat.BigTextStyle().bigText(lines.take(4).joinToString("\n")))
                       .setContentIntent(sbn.notification.contentIntent)
-                      .setShortCriticalText(score)
+                      .setShortCriticalText(chip)
                       .setOngoing(!finished)
                       .setOnlyAlertOnce(true)
                       .setRequestPromotedOngoing(!finished)
@@ -227,6 +248,26 @@ jobs:
                   if (minute != null && !paused)
                       b.setWhen(sbn.postTime - minute * 60_000L).setShowWhen(true).setUsesChronometer(true)
                   manager.notify(1, b.build())
+
+                  val prefs = getSharedPreferences("app", MODE_PRIVATE)
+                  val key = "score:${title(sbn)}"
+                  if (latest.contains("Goal", true) && prefs.getString(key, null) != score &&
+                      System.currentTimeMillis() - sbn.postTime < 3 * 60_000L) {
+                      manager.createNotificationChannel(
+                          NotificationChannel("goals", "الأجوال", NotificationManager.IMPORTANCE_HIGH)
+                              .apply { enableVibration(true) })
+                      manager.notify(2, NotificationCompat.Builder(this, "goals")
+                          .setSmallIcon(android.R.drawable.ic_media_play)
+                          .setContentTitle("⚽ جووول! ${title(sbn)} ($score)")
+                          .setContentText(latest)
+                          .setAutoCancel(true)
+                          .setTimeoutAfter(20_000L)
+                          .build())
+                  }
+                  prefs.edit().putString(key, score).apply()
+
+                  ticker.removeCallbacks(tick)
+                  if (now != null && now < 130) ticker.postDelayed(tick, 15_000L)
               }
           }
           EOF
