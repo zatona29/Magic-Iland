@@ -43,8 +43,8 @@ jobs:
                   applicationId 'com.match.capsule'
                   minSdk 26
                   targetSdk 36
-                  versionCode 1
-                  versionName '0.1'
+                  versionCode 3
+                  versionName '0.3'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -59,14 +59,19 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
-              <application android:label="كبسولة الماتشات"
-                  android:theme="@android:style/Theme.DeviceDefault">
+              <application android:label="كبسولة الماتشات" android:theme="@android:style/Theme.DeviceDefault">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
+                  <service android:name=".SofaListener" android:exported="true"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService" />
+                      </intent-filter>
+                  </service>
               </application>
           </manifest>
           EOF
@@ -75,58 +80,157 @@ jobs:
           package com.match.capsule
 
           import android.app.Activity
-          import android.app.NotificationChannel
           import android.app.NotificationManager
+          import android.content.Intent
           import android.os.Build
           import android.os.Bundle
-          import android.view.Gravity
-          import android.widget.Button
-          import android.widget.LinearLayout
-          import android.widget.TextView
-          import androidx.core.app.NotificationCompat
+          import android.provider.Settings
+          import android.widget.*
 
           class MainActivity : Activity() {
-              private var home = 0
+              private lateinit var list: LinearLayout
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  val manager = getSystemService(NotificationManager::class.java)
-                  manager.createNotificationChannel(
-                      NotificationChannel("live", "الماتشات", NotificationManager.IMPORTANCE_DEFAULT))
                   if (Build.VERSION.SDK_INT >= 33)
                       requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
-
-                  val status = TextView(this)
-                  val goal = Button(this).apply { text = "ابدأ الماتش / سجل جول" }
-                  val stop = Button(this).apply { text = "إنهاء" }
-
-                  goal.setOnClickListener {
-                      val score = "$home - 0"
-                      val notification = NotificationCompat.Builder(this, "live")
-                          .setSmallIcon(android.R.drawable.ic_media_play)
-                          .setContentTitle("الأهلي $score الزمالك")
-                          .setContentText("ماتش تجريبي")
-                          .setShortCriticalText(score)
-                          .setOngoing(true)
-                          .setOnlyAlertOnce(true)
-                          .setRequestPromotedOngoing(true)
-                          .build()
-                      manager.notify(1, notification)
-                      home++
-                      status.text = if (Build.VERSION.SDK_INT >= 36)
-                          "Live Updates مسموحة: ${manager.canPostPromotedNotifications()}"
-                      else "أندرويد أقدم من 16"
-                  }
-                  stop.setOnClickListener { manager.cancel(1); home = 0 }
-
+                  list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                   setContentView(LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      gravity = Gravity.CENTER
-                      addView(goal); addView(stop); addView(status)
+                      fitsSystemWindows = true
+                      addView(button("فعّل قراءة الإشعارات") {
+                          startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                      })
+                      addView(button("تحديث القايمة") { show() })
+                      addView(button("إخفاء الكبسولة") {
+                          getSystemService(NotificationManager::class.java).cancel(1)
+                      })
+                      addView(ScrollView(this@MainActivity).apply { addView(list) })
                   })
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  show()
+              }
+
+              private fun button(label: String, action: () -> Unit) = Button(this).apply {
+                  text = label
+                  isAllCaps = false
+                  setOnClickListener { action() }
+              }
+
+              private fun show() {
+                  list.removeAllViews()
+                  val prefs = getSharedPreferences("app", MODE_PRIVATE)
+                  val pinned = prefs.getString("pin", null)
+                  fun pick(title: String?) {
+                      prefs.edit().putString("pin", title).apply()
+                      SofaListener.instance?.refresh()
+                      show()
+                  }
+                  list.addView(button(if (pinned == null) "✓ تلقائي (آخر حدث)" else "تلقائي (آخر حدث)") { pick(null) })
+                  for (title in SofaListener.instance?.titles().orEmpty())
+                      list.addView(button(if (title == pinned) "✓ $title" else title) { pick(title) })
               }
           }
           EOF
+
+          cat > app/src/main/java/com/match/capsule/SofaListener.kt <<'EOF'
+          package com.match.capsule
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.service.notification.NotificationListenerService
+          import android.service.notification.StatusBarNotification
+          import androidx.core.app.NotificationCompat
+
+          class SofaListener : NotificationListenerService() {
+              companion object { var instance: SofaListener? = null }
+
+              private val scoreRegex = Regex("""\[?(\d+)\]?\s*[-–]\s*\[?(\d+)\]?""")
+              private val minuteRegex = Regex("""^(\d+)(?:\+(\d+))?\s*['′’]""")
+
+              override fun onListenerConnected() {
+                  instance = this
+                  refresh()
+              }
+
+              override fun onListenerDisconnected() { instance = null }
+
+              override fun onNotificationPosted(sbn: StatusBarNotification) {
+                  if (!isMatch(sbn)) return
+                  val pinned = getSharedPreferences("app", MODE_PRIVATE).getString("pin", null)
+                  if (pinned == null || pinned == title(sbn)) show(sbn)
+              }
+
+              private fun matches() = activeNotifications.orEmpty().filter { isMatch(it) }.sortedByDescending { it.postTime }
+
+              fun titles() = matches().map { title(it) }.distinct()
+
+              fun refresh() {
+                  val pinned = getSharedPreferences("app", MODE_PRIVATE).getString("pin", null)
+                  matches().firstOrNull { pinned == null || pinned == title(it) }?.let { show(it) }
+              }
+
+              private fun title(sbn: StatusBarNotification) =
+                  sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+
+              private fun isMatch(sbn: StatusBarNotification) =
+                  sbn.packageName == "com.sofascore.results" &&
+                      (title(sbn).contains(" - ") || title(sbn).contains(" – "))
+
+              // Newest event first, as Sofascore shows them
+              private fun lines(n: Notification): List<String> {
+                  val e = n.extras
+                  val inbox = e.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                  if (inbox != null && inbox.isNotEmpty()) return inbox.map { it.toString() }
+                  val text = e.getCharSequence(Notification.EXTRA_BIG_TEXT)
+                      ?: e.getCharSequence(Notification.EXTRA_TEXT) ?: ""
+                  return text.toString().lines().filter { it.isNotBlank() }
+              }
+
+              private fun show(sbn: StatusBarNotification) {
+                  val lines = lines(sbn.notification)
+                  val latest = lines.firstOrNull() ?: return
+                  val finished = latest.contains("finished", true)
+                  val paused = finished || latest.contains("half time", true) || latest.contains("halftime", true)
+                  val found = lines.firstNotNullOfOrNull {
+                      if (it.contains("Goal", true) || it.contains("finished", true) || it.contains("half", true))
+                          scoreRegex.find(it) else null
+                  }
+                  val score = found?.let { "${it.groupValues[1]} - ${it.groupValues[2]}" }
+                      ?: if (lines.any { it.contains("started", true) }) "0 - 0" else "قريب"
+
+                  // Match minute: estimated from the last event that carries one
+                  val minute = minuteRegex.find(latest)?.let {
+                      it.groupValues[1].toInt() + (it.groupValues[2].toIntOrNull() ?: 0)
+                  } ?: if (latest.contains("Match started", true)) 0
+                      else if (latest.contains("2nd half", true) || latest.contains("second half", true)) 45
+                      else null
+
+                  val manager = getSystemService(NotificationManager::class.java)
+                  manager.createNotificationChannel(
+                      NotificationChannel("live", "المتابعة", NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null) })
+                  val b = NotificationCompat.Builder(this, "live")
+                      .setSmallIcon(android.R.drawable.ic_media_play)
+                      .setContentTitle("${title(sbn)}  ($score)")
+                      .setContentText(latest)
+                      .setStyle(NotificationCompat.BigTextStyle().bigText(lines.take(4).joinToString("\n")))
+                      .setContentIntent(sbn.notification.contentIntent)
+                      .setShortCriticalText(score)
+                      .setOngoing(!finished)
+                      .setOnlyAlertOnce(true)
+                      .setRequestPromotedOngoing(!finished)
+                      .setTimeoutAfter(if (finished) 10 * 60 * 1000L else 3 * 60 * 60 * 1000L)
+                  if (minute != null && !paused)
+                      b.setWhen(sbn.postTime - minute * 60_000L).setShowWhen(true).setUsesChronometer(true)
+                  manager.notify(1, b.build())
+              }
+          }
+          EOF
+
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
