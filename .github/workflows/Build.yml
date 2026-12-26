@@ -43,8 +43,8 @@ jobs:
                   applicationId 'com.match.capsule'
                   minSdk 26
                   targetSdk 36
-                  versionCode 4
-                  versionName '0.4'
+                  versionCode 5
+                  versionName '0.5'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -145,6 +145,8 @@ jobs:
           import android.service.notification.NotificationListenerService
           import android.service.notification.StatusBarNotification
           import androidx.core.app.NotificationCompat
+          import androidx.core.graphics.drawable.IconCompat
+          import androidx.core.graphics.drawable.toBitmap
 
           class SofaListener : NotificationListenerService() {
               companion object { var instance: SofaListener? = null }
@@ -202,6 +204,19 @@ jobs:
                   return text.toString().lines().filter { it.isNotBlank() }
               }
 
+              private val codes = mapOf(
+                  "Al Ahly" to "AHL", "Zamalek" to "ZAM", "Pyramids" to "PYR", "Al Masry" to "MAS",
+                  "Ismaily" to "ISM", "Manchester United" to "MUN", "Manchester City" to "MCI",
+                  "Liverpool" to "LIV", "Arsenal" to "ARS", "Chelsea" to "CHE", "Tottenham" to "TOT",
+                  "Newcastle United" to "NEW", "Aston Villa" to "AVL", "Crystal Palace" to "CRY",
+                  "Nottingham Forest" to "NFO", "West Ham United" to "WHU", "Real Madrid" to "RMA",
+                  "Barcelona" to "BAR", "Atlético Madrid" to "ATM", "Real Sociedad" to "RSO",
+                  "Real Betis" to "BET", "Bayern München" to "BAY", "Borussia Dortmund" to "BVB",
+                  "Paris Saint-Germain" to "PSG", "Inter" to "INT", "Milan" to "MIL", "Juventus" to "JUV")
+
+              private fun code(name: String) = codes[name]
+                  ?: name.filter { it.isLetter() }.take(3).uppercase()
+
               private fun show(sbn: StatusBarNotification) {
                   val lines = lines(sbn.notification)
                   val latest = lines.firstOrNull() ?: return
@@ -231,12 +246,17 @@ jobs:
                       else -> small
                   }
 
+                  val teams = title(sbn).split(" - ", " – ")
+                  val short = if (teams.size == 2)
+                      "${code(teams[0])} $score ${code(teams[1])}" else "${title(sbn)} ($score)"
+                  val logos = sbn.notification.getLargeIcon()?.loadDrawable(this)?.toBitmap()
+
                   val manager = getSystemService(NotificationManager::class.java)
                   manager.createNotificationChannel(
                       NotificationChannel("live", "المتابعة", NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null) })
                   val b = NotificationCompat.Builder(this, "live")
                       .setSmallIcon(android.R.drawable.ic_media_play)
-                      .setContentTitle("${title(sbn)}  ($score)")
+                      .setContentTitle(short)
                       .setContentText(latest)
                       .setStyle(NotificationCompat.BigTextStyle().bigText(lines.take(4).joinToString("\n")))
                       .setContentIntent(sbn.notification.contentIntent)
@@ -245,6 +265,10 @@ jobs:
                       .setOnlyAlertOnce(true)
                       .setRequestPromotedOngoing(!finished)
                       .setTimeoutAfter(if (finished) 10 * 60 * 1000L else 3 * 60 * 60 * 1000L)
+                  if (logos != null) {
+                      b.setLargeIcon(logos)
+                      b.setSmallIcon(IconCompat.createWithBitmap(logos))
+                  }
                   if (minute != null && !paused)
                       b.setWhen(sbn.postTime - minute * 60_000L).setShowWhen(true).setUsesChronometer(true)
                   manager.notify(1, b.build())
@@ -258,7 +282,8 @@ jobs:
                               .apply { enableVibration(true) })
                       manager.notify(2, NotificationCompat.Builder(this, "goals")
                           .setSmallIcon(android.R.drawable.ic_media_play)
-                          .setContentTitle("⚽ جووول! ${title(sbn)} ($score)")
+                          .setContentTitle("⚽ جووول! $short")
+                          .setLargeIcon(logos)
                           .setContentText(latest)
                           .setAutoCancel(true)
                           .setTimeoutAfter(20_000L)
