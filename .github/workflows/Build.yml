@@ -43,8 +43,8 @@ jobs:
                   applicationId 'com.match.capsule'
                   minSdk 26
                   targetSdk 36
-                  versionCode 6
-                  versionName '0.6'
+                  versionCode 7
+                  versionName '0.7'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -59,7 +59,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
-              <application android:label="كبسولة الماتشات" android:theme="@android:style/Theme.DeviceDefault">
+              <application android:label="Soccer Iland" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.DeviceDefault">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -103,6 +103,10 @@ jobs:
                           startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                       })
                       addView(button("تحديث القايمة") { show() })
+                      addView(button("⚽ جرّب أنيميشن الجول") {
+                          SofaListener.instance?.testGoal()
+                              ?: Toast.makeText(this@MainActivity, "فعّل قراءة الإشعارات الأول", Toast.LENGTH_SHORT).show()
+                      })
                       addView(button("إخفاء الكبسولة") {
                           SofaListener.instance?.hide()
                       })
@@ -168,8 +172,33 @@ jobs:
                   refresh()
               }
 
+              private fun animate(b: NotificationCompat.Builder, end: String) {
+                  val manager = getSystemService(NotificationManager::class.java)
+                  val frames = listOf("⚽", "· ⚽", "· · ⚽", "⚽ 🥅", "🥅", "G ⚽", "GO ⚽", "GOA ⚽",
+                      "GOAL!", "⚽GOAL⚽", "GOAL!", "⚽GOAL⚽")
+                  (frames + end).forEachIndexed { index, frame ->
+                      ticker.postDelayed({
+                          manager.notify(1, b.setShortCriticalText(frame).build())
+                      }, index * 500L)
+                  }
+              }
+
+              fun testGoal() {
+                  ticker.removeCallbacksAndMessages(null)
+                  getSystemService(NotificationManager::class.java).createNotificationChannel(
+                      NotificationChannel("live", "المتابعة", NotificationManager.IMPORTANCE_DEFAULT))
+                  animate(NotificationCompat.Builder(this, "live")
+                      .setSmallIcon(R.drawable.ic_ball)
+                      .setContentTitle("AHL 1 - 0 ZAM")
+                      .setContentText("تجربة أنيميشن الجول")
+                      .setOngoing(true)
+                      .setOnlyAlertOnce(true)
+                      .setRequestPromotedOngoing(true)
+                      .setTimeoutAfter(20_000L), "1-0")
+              }
+
               fun hide() {
-                  ticker.removeCallbacks(tick)
+                  ticker.removeCallbacksAndMessages(null)
                   getSystemService(NotificationManager::class.java).cancel(1)
               }
 
@@ -229,6 +258,7 @@ jobs:
                   ?: name.filter { it.isLetter() }.take(3).uppercase()
 
               private fun show(sbn: StatusBarNotification) {
+                  ticker.removeCallbacksAndMessages(null)
                   val lines = lines(sbn.notification)
                   val latest = lines.firstOrNull() ?: return
                   val finished = latest.contains("finished", true)
@@ -266,7 +296,7 @@ jobs:
                   manager.createNotificationChannel(
                       NotificationChannel("live", "المتابعة", NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null) })
                   val b = NotificationCompat.Builder(this, "live")
-                      .setSmallIcon(android.R.drawable.ic_media_play)
+                      .setSmallIcon(R.drawable.ic_ball)
                       .setContentTitle(short)
                       .setContentText(latest)
                       .setStyle(NotificationCompat.BigTextStyle().bigText(lines.take(4).joinToString("\n")))
@@ -296,13 +326,14 @@ jobs:
                           NotificationChannel("goals", "الأجوال", NotificationManager.IMPORTANCE_HIGH)
                               .apply { enableVibration(true) })
                       manager.notify(2, NotificationCompat.Builder(this, "goals")
-                          .setSmallIcon(android.R.drawable.ic_media_play)
+                          .setSmallIcon(R.drawable.ic_ball)
                           .setContentTitle("⚽ جووول! $short")
                           .setLargeIcon(logos)
                           .setContentText(latest)
                           .setAutoCancel(true)
                           .setTimeoutAfter(20_000L)
                           .build())
+                      animate(b, chip)
                   }
                   prefs.edit().putString(key, score).apply()
 
@@ -318,6 +349,39 @@ jobs:
           }
           EOF
 
+          mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_bg" />
+              <foreground android:drawable="@drawable/ic_fg" />
+          </adaptive-icon>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_bg.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <gradient android:angle="270" android:startColor="#16A34A" android:endColor="#064E3B" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_fg.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#000000" android:pathData="M39,26h30a7,7 0 0 1 0,14h-30a7,7 0 0 1 0,-14z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M54,44a20,20 0 1 1 -0.1,0z" />
+              <path android:fillColor="#111111" android:pathData="M54,55L62.6,61.2L59.3,71.3L48.7,71.3L45.4,61.2z" />
+              <path android:strokeColor="#111111" android:strokeWidth="2"
+                  android:pathData="M54,55V45M62.6,61.2L72,58M59.3,71.3L65,80M48.7,71.3L43,80M45.4,61.2L36,58" />
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_ball.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+                  android:pathData="M12,2a10,10 0 1 1 -0.1,0zM12,7.5L16.3,10.6L14.7,15.6L9.3,15.6L7.7,10.6z" />
+          </vector>
+          EOF
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
