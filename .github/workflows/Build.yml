@@ -43,8 +43,8 @@ jobs:
                   applicationId 'com.match.capsule'
                   minSdk 26
                   targetSdk 36
-                  versionCode 5
-                  versionName '0.5'
+                  versionCode 6
+                  versionName '0.6'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -72,6 +72,7 @@ jobs:
                           <action android:name="android.service.notification.NotificationListenerService" />
                       </intent-filter>
                   </service>
+                  <receiver android:name=".NextReceiver" android:exported="false" />
               </application>
           </manifest>
           EOF
@@ -155,6 +156,16 @@ jobs:
               private val tick = Runnable {
                   val ours = getSystemService(NotificationManager::class.java).activeNotifications
                   if (ours.any { it.id == 1 }) refresh()
+              }
+
+              private var shown: String? = null
+
+              fun next() {
+                  val all = titles().sorted()
+                  if (all.isEmpty()) return
+                  val title = all[(all.indexOf(shown) + 1) % all.size]
+                  getSharedPreferences("app", MODE_PRIVATE).edit().putString("pin", title).apply()
+                  refresh()
               }
 
               fun hide() {
@@ -271,6 +282,10 @@ jobs:
                   }
                   if (minute != null && !paused)
                       b.setWhen(sbn.postTime - minute * 60_000L).setShowWhen(true).setUsesChronometer(true)
+                  shown = title(sbn)
+                  if (titles().size > 1) b.addAction(0, "التالي ⏭", android.app.PendingIntent.getBroadcast(
+                      this, 0, android.content.Intent(this, NextReceiver::class.java),
+                      android.app.PendingIntent.FLAG_IMMUTABLE))
                   manager.notify(1, b.build())
 
                   val prefs = getSharedPreferences("app", MODE_PRIVATE)
@@ -293,6 +308,12 @@ jobs:
 
                   ticker.removeCallbacks(tick)
                   if (now != null && now < 130) ticker.postDelayed(tick, 15_000L)
+              }
+          }
+
+          class NextReceiver : android.content.BroadcastReceiver() {
+              override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+                  SofaListener.instance?.next()
               }
           }
           EOF
