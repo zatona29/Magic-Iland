@@ -43,8 +43,8 @@ jobs:
                   applicationId 'com.match.capsule'
                   minSdk 26
                   targetSdk 36
-                  versionCode 7
-                  versionName '0.7'
+                  versionCode 8
+                  versionName '0.8'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -58,8 +58,9 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
-              <application android:label="Soccer Iland" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.DeviceDefault">
+              <application android:label="Soccer Island" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.DeviceDefault">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -103,9 +104,14 @@ jobs:
                           startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                       })
                       addView(button("تحديث القايمة") { show() })
+                                  addView(button("اسمح بالأنيميشن فوق التطبيقات") {
+                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              android.net.Uri.parse("package:$packageName")))
+                      })
                       addView(button("⚽ جرّب أنيميشن الجول") {
-                          SofaListener.instance?.testGoal()
-                              ?: Toast.makeText(this@MainActivity, "فعّل قراءة الإشعارات الأول", Toast.LENGTH_SHORT).show()
+                          if (Settings.canDrawOverlays(this@MainActivity))
+                              GoalOverlay.show(this@MainActivity, "AHL 1 - 0 ZAM", null)
+                          else Toast.makeText(this@MainActivity, "اسمح بالظهور فوق التطبيقات الأول", Toast.LENGTH_SHORT).show()
                       })
                       addView(button("إخفاء الكبسولة") {
                           SofaListener.instance?.hide()
@@ -172,30 +178,7 @@ jobs:
                   refresh()
               }
 
-              private fun animate(b: NotificationCompat.Builder, end: String) {
-                  val manager = getSystemService(NotificationManager::class.java)
-                  val frames = listOf("⚽", "· ⚽", "· · ⚽", "⚽ 🥅", "🥅", "G ⚽", "GO ⚽", "GOA ⚽",
-                      "GOAL!", "⚽GOAL⚽", "GOAL!", "⚽GOAL⚽")
-                  (frames + end).forEachIndexed { index, frame ->
-                      ticker.postDelayed({
-                          manager.notify(1, b.setShortCriticalText(frame).build())
-                      }, index * 500L)
-                  }
-              }
-
-              fun testGoal() {
-                  ticker.removeCallbacksAndMessages(null)
-                  getSystemService(NotificationManager::class.java).createNotificationChannel(
-                      NotificationChannel("live", "المتابعة", NotificationManager.IMPORTANCE_DEFAULT))
-                  animate(NotificationCompat.Builder(this, "live")
-                      .setSmallIcon(R.drawable.ic_ball)
-                      .setContentTitle("AHL 1 - 0 ZAM")
-                      .setContentText("تجربة أنيميشن الجول")
-                      .setOngoing(true)
-                      .setOnlyAlertOnce(true)
-                      .setRequestPromotedOngoing(true)
-                      .setTimeoutAfter(20_000L), "1-0")
-              }
+                  fun testGoal() = GoalOverlay.show(this, "AHL 1 - 0 ZAM", null)
 
               fun hide() {
                   ticker.removeCallbacksAndMessages(null)
@@ -322,10 +305,13 @@ jobs:
                   val key = "score:${title(sbn)}"
                   if (latest.contains("Goal", true) && prefs.getString(key, null) != score &&
                       System.currentTimeMillis() - sbn.postTime < 3 * 60_000L) {
+                      // A heads-up popup would cover the animation, so only use it without the overlay
+                      val goals = if (android.provider.Settings.canDrawOverlays(this)) "goals_quiet" else "goals"
                       manager.createNotificationChannel(
-                          NotificationChannel("goals", "الأجوال", NotificationManager.IMPORTANCE_HIGH)
+                          NotificationChannel(goals, "الأجوال", if (goals == "goals") NotificationManager.IMPORTANCE_HIGH
+                              else NotificationManager.IMPORTANCE_DEFAULT)
                               .apply { enableVibration(true) })
-                      manager.notify(2, NotificationCompat.Builder(this, "goals")
+                      manager.notify(2, NotificationCompat.Builder(this, goals)
                           .setSmallIcon(R.drawable.ic_ball)
                           .setContentTitle("⚽ جووول! $short")
                           .setLargeIcon(logos)
@@ -333,7 +319,7 @@ jobs:
                           .setAutoCancel(true)
                           .setTimeoutAfter(20_000L)
                           .build())
-                      animate(b, chip)
+                      GoalOverlay.show(this, short, logos)
                   }
                   prefs.edit().putString(key, score).apply()
 
@@ -349,41 +335,69 @@ jobs:
           }
           EOF
 
-          mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
+          cat > app/src/main/java/com/match/capsule/GoalOverlay.kt <<'EOF'
+          package com.match.capsule
 
-          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@drawable/ic_bg" />
-              <foreground android:drawable="@drawable/ic_fg" />
-          </adaptive-icon>
-          EOF
+          import android.animation.Animator
+          import android.animation.AnimatorListenerAdapter
+          import android.animation.ValueAnimator
+          import android.content.Context
+          import android.graphics.*
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+          import android.view.animation.LinearInterpolator
+          import kotlin.math.*
 
-          cat > app/src/main/res/drawable/ic_bg.xml <<'EOF'
-          <shape xmlns:android="http://schemas.android.com/apk/res/android">
-              <gradient android:angle="270" android:startColor="#16A34A" android:endColor="#064E3B" />
-          </shape>
-          EOF
+          object GoalOverlay {
+              private var current: View? = null
 
-          cat > app/src/main/res/drawable/ic_fg.xml <<'EOF'
-          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-              <path android:fillColor="#000000" android:pathData="M39,26h30a7,7 0 0 1 0,14h-30a7,7 0 0 1 0,-14z" />
-              <path android:fillColor="#FFFFFF" android:pathData="M54,44a20,20 0 1 1 -0.1,0z" />
-              <path android:fillColor="#111111" android:pathData="M54,55L62.6,61.2L59.3,71.3L48.7,71.3L45.4,61.2z" />
-              <path android:strokeColor="#111111" android:strokeWidth="2"
-                  android:pathData="M54,55V45M62.6,61.2L72,58M59.3,71.3L65,80M48.7,71.3L43,80M45.4,61.2L36,58" />
-          </vector>
-          EOF
+              fun show(context: Context, title: String, logos: Bitmap?) {
+                  if (!Settings.canDrawOverlays(context) || current != null) return
+                  val app = context.applicationContext
+                  val windows = app.getSystemService(WindowManager::class.java)
+                  val density = app.resources.displayMetrics.density
+                  val view = GoalView(app, title, logos)
+                  val params = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.MATCH_PARENT, (170 * density).toInt(),
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                      PixelFormat.TRANSLUCENT)
+                  params.gravity = Gravity.TOP
+                  params.y = (44 * density).toInt()
+                  params.alpha = 0.95f
+                  windows.addView(view, params)
+                  current = view
+                  ValueAnimator.ofFloat(0f, 4.5f).apply {
+                      duration = 4500
+                      interpolator = LinearInterpolator()
+                      addUpdateListener { view.time = it.animatedValue as Float; view.invalidate() }
+                      addListener(object : AnimatorListenerAdapter() {
+                          override fun onAnimationEnd(animation: Animator) {
+                              windows.removeView(view)
+                              current = null
+                          }
+                      })
+                      start()
+                  }
+              }
+          }
 
-          cat > app/src/main/res/drawable/ic_ball.xml <<'EOF'
-          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp"
-              android:viewportWidth="24" android:viewportHeight="24">
-              <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
-                  android:pathData="M12,2a10,10 0 1 1 -0.1,0zM12,7.5L16.3,10.6L14.7,15.6L9.3,15.6L7.7,10.6z" />
-          </vector>
-          EOF
-      - run: gradle assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: capsule-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          class GoalView(context: Context, private val title: String, private val logos: Bitmap?) : View(context) {
+              var time = 0f
+              private val d = resources.displayMetrics.density
+              private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+              private fun part(from: Float, to: Float) = ((time - from) / (to - from)).coerceIn(0f, 1f)
+              private fun overshoot(x: Float) = 1f + 2.7f * (x - 1).pow(3) + 1.7f * (x - 1).pow(2)
+
+              override fun onDraw(canvas: Canvas) {
+                  val open = overshoot(part(0f, 0.55f)) * (1f - part(4.0f, 4.5f))
+                  if (open <= 0.01f) return
+                  val cx = width / 2f
+                  val w = (110 * d + 230 * d * open).coerceAtMost(width - 12 * d)
+                  val h = 130 * d * open
+  
