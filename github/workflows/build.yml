@@ -43,8 +43,8 @@ jobs:
                   applicationId 'com.match.capsule'
                   minSdk 26
                   targetSdk 36
-                  versionCode 8
-                  versionName '0.8'
+                  versionCode 9
+                  versionName '0.9'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -58,9 +58,8 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
-              <application android:label="Soccer Iland" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.DeviceDefault">
+              <application android:label="Soccer Island" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.DeviceDefault">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -74,6 +73,13 @@ jobs:
                       </intent-filter>
                   </service>
                   <receiver android:name=".NextReceiver" android:exported="false" />
+                      <service android:name=".IslandService" android:exported="true" android:label="Soccer Island"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data android:name="android.accessibilityservice" android:resource="@xml/island" />
+                      </service>
               </application>
           </manifest>
           EOF
@@ -104,15 +110,16 @@ jobs:
                           startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                       })
                       addView(button("تحديث القايمة") { show() })
-                                  addView(button("اسمح بالأنيميشن فوق التطبيقات") {
-                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                              android.net.Uri.parse("package:$packageName")))
+                                  addView(button("فعّل كبسولة الأنيميشن (إمكانية الوصول)") {
+                          startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                       })
-                      addView(button("⚽ جرّب أنيميشن الجول") {
-                          if (Settings.canDrawOverlays(this@MainActivity))
-                              GoalOverlay.show(this@MainActivity, "AHL 1 - 0 ZAM", null)
-                          else Toast.makeText(this@MainActivity, "اسمح بالظهور فوق التطبيقات الأول", Toast.LENGTH_SHORT).show()
+                      fun test(label: String, kind: Int, player: String) = addView(button(label) {
+                          IslandService.instance?.play(IslandEvent(kind, player, "67'  AHL 1 - 0 ZAM", null))
+                              ?: Toast.makeText(this@MainActivity, "فعّل إمكانية الوصول الأول", Toast.LENGTH_SHORT).show()
                       })
+                      test("⚽ جرّب جول", 0, "Emam Ashour")
+                      test("🟨 جرّب كارت أصفر", 1, "Ahmed Fatouh")
+                      test("🟥 جرّب كارت أحمر", 2, "Mohamed Hany")
                       addView(button("إخفاء الكبسولة") {
                           SofaListener.instance?.hide()
                       })
@@ -178,7 +185,6 @@ jobs:
                   refresh()
               }
 
-                  fun testGoal() = GoalOverlay.show(this, "AHL 1 - 0 ZAM", null)
 
               fun hide() {
                   ticker.removeCallbacksAndMessages(null)
@@ -301,27 +307,38 @@ jobs:
                       android.app.PendingIntent.FLAG_IMMUTABLE))
                   manager.notify(1, b.build())
 
+                          val kind = when {
+                      latest.contains("red card", true) -> 2
+                      latest.contains("yellow card", true) -> 1
+                      latest.contains("Goal", true) -> 0
+                      else -> -1
+                  }
                   val prefs = getSharedPreferences("app", MODE_PRIVATE)
-                  val key = "score:${title(sbn)}"
-                  if (latest.contains("Goal", true) && prefs.getString(key, null) != score &&
+                  val key = "event:${title(sbn)}"
+                  if (kind >= 0 && prefs.getString(key, null) != latest &&
                       System.currentTimeMillis() - sbn.postTime < 3 * 60_000L) {
-                      // A heads-up popup would cover the animation, so only use it without the overlay
-                      val goals = if (android.provider.Settings.canDrawOverlays(this)) "goals_quiet" else "goals"
-                      manager.createNotificationChannel(
-                          NotificationChannel(goals, "الأجوال", if (goals == "goals") NotificationManager.IMPORTANCE_HIGH
-                              else NotificationManager.IMPORTANCE_DEFAULT)
-                              .apply { enableVibration(true) })
-                      manager.notify(2, NotificationCompat.Builder(this, goals)
+                      // "41' Goal: 0 - [1] Name" -> Name
+                      val player = scoreRegex.replace(latest.substringAfter(":"), "")
+                          .replace("[", "").replace("]", "").trim()
+                      val heading = listOf("⚽ جووول!", "🟨 كارت أصفر", "🟥 كارت أحمر")[kind]
+                      val island = IslandService.instance
+                      // A heads-up popup would cover the island, so only use it when the island is off
+                      val channel = if (island != null) "events_quiet" else "goals"
+                      manager.createNotificationChannel(NotificationChannel(channel, "الأحداث",
+                          if (island != null) NotificationManager.IMPORTANCE_DEFAULT
+                          else NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) })
+                      manager.notify(2, NotificationCompat.Builder(this, channel)
                           .setSmallIcon(R.drawable.ic_ball)
-                          .setContentTitle("⚽ جووول! $short")
                           .setLargeIcon(logos)
-                          .setContentText(latest)
+                          .setContentTitle("$heading $player")
+                          .setContentText(short)
                           .setAutoCancel(true)
                           .setTimeoutAfter(20_000L)
                           .build())
-                      GoalOverlay.show(this, short, logos)
+                      val at = minuteRegex.find(latest)?.value?.plus("  ") ?: ""
+                      island?.play(IslandEvent(kind, player, "$at$short", logos))
                   }
-                  prefs.edit().putString(key, score).apply()
+                  prefs.edit().putString(key, latest).apply()
 
                   ticker.removeCallbacks(tick)
                   if (now != null && now < 130) ticker.postDelayed(tick, 15_000L)
@@ -335,50 +352,68 @@ jobs:
           }
           EOF
 
-          cat > app/src/main/java/com/match/capsule/GoalOverlay.kt <<'EOF'
+          cat > app/src/main/java/com/match/capsule/IslandService.kt <<'EOF'
           package com.match.capsule
 
+          import android.accessibilityservice.AccessibilityService
           import android.animation.Animator
           import android.animation.AnimatorListenerAdapter
           import android.animation.ValueAnimator
           import android.content.Context
           import android.graphics.*
-          import android.provider.Settings
+          import android.os.Build
           import android.view.Gravity
           import android.view.View
           import android.view.WindowManager
+          import android.view.accessibility.AccessibilityEvent
           import android.view.animation.LinearInterpolator
           import kotlin.math.*
 
-          object GoalOverlay {
-              private var current: View? = null
+          class IslandEvent(val kind: Int, val player: String, val score: String, val logos: Bitmap?)
 
-              fun show(context: Context, title: String, logos: Bitmap?) {
-                  if (!Settings.canDrawOverlays(context) || current != null) return
-                  val app = context.applicationContext
-                  val windows = app.getSystemService(WindowManager::class.java)
-                  val density = app.resources.displayMetrics.density
-                  val view = GoalView(app, title, logos)
+          // Only used to draw above the status bar; it reads nothing from the screen
+          class IslandService : AccessibilityService() {
+              companion object { var instance: IslandService? = null }
+              private var busy = false
+
+              override fun onServiceConnected() { instance = this }
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+              override fun onInterrupt() {}
+              override fun onDestroy() {
+                  instance = null
+                  super.onDestroy()
+              }
+
+              fun play(event: IslandEvent) {
+                  if (busy) return
+                  busy = true
+                  val windows = getSystemService(WindowManager::class.java)
+                  val metrics = resources.displayMetrics
+                  val screen = min(metrics.widthPixels, metrics.heightPixels)
+                  val view = IslandView(this, screen.toFloat(), event)
                   val params = WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.MATCH_PARENT, (170 * density).toInt(),
-                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      screen, (screen * 0.36f).toInt(),
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                           WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                       PixelFormat.TRANSLUCENT)
-                  params.gravity = Gravity.TOP
-                  params.y = (44 * density).toInt()
-                  params.alpha = 0.95f
+                  params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                  if (Build.VERSION.SDK_INT >= 30) {
+                      params.fitInsetsTypes = 0
+                      params.layoutInDisplayCutoutMode =
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                  }
                   windows.addView(view, params)
-                  current = view
-                  ValueAnimator.ofFloat(0f, 4.5f).apply {
-                      duration = 4500
+                  ValueAnimator.ofFloat(0f, 5f).apply {
+                      duration = 5000
                       interpolator = LinearInterpolator()
                       addUpdateListener { view.time = it.animatedValue as Float; view.invalidate() }
                       addListener(object : AnimatorListenerAdapter() {
                           override fun onAnimationEnd(animation: Animator) {
                               windows.removeView(view)
-                              current = null
+                              busy = false
                           }
                       })
                       start()
@@ -386,88 +421,87 @@ jobs:
               }
           }
 
-          class GoalView(context: Context, private val title: String, private val logos: Bitmap?) : View(context) {
+          // All sizes are fractions of the screen width, matched to the MagicOS capsule
+          class IslandView(context: Context, private val s: Float, private val e: IslandEvent) : View(context) {
               var time = 0f
-              private val d = resources.displayMetrics.density
               private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
               private fun part(from: Float, to: Float) = ((time - from) / (to - from)).coerceIn(0f, 1f)
-              private fun overshoot(x: Float) = 1f + 2.7f * (x - 1).pow(3) + 1.7f * (x - 1).pow(2)
+              private fun spring(x: Float) = 1f + 2.4f * (x - 1).pow(3) + 1.4f * (x - 1).pow(2)
+              private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
 
               override fun onDraw(canvas: Canvas) {
-                  val open = overshoot(part(0f, 0.55f)) * (1f - part(4.0f, 4.5f))
-                  if (open <= 0.01f) return
-                  val cx = width / 2f
-                  val w = (110 * d + 230 * d * open).coerceAtMost(width - 12 * d)
-                  val h = 130 * d * open
-                  val card = RectF(cx - w / 2, 4 * d, cx + w / 2, 4 * d + h)
+                  val open = spring(part(0f, 0.55f)) * (1f - part(4.5f, 5f))
+                  val w = mix(0.475f * s, 0.975f * s, open)
+                  val h = mix(0.09f * s, 0.32f * s, open)
+                  val top = 0.012f * s
+                  val card = RectF((width - w) / 2, top, (width + w) / 2, top + h)
+                  val radius = min(h / 2, 0.12f * s)
                   paint.style = Paint.Style.FILL
                   paint.color = Color.BLACK
-                  canvas.drawRoundRect(card, 36 * d, 36 * d, paint)
+                  canvas.drawRoundRect(card, radius, radius, paint)
                   canvas.save()
-                  canvas.clipRect(card)
+                  canvas.clipPath(Path().apply { addRoundRect(card, radius, radius, Path.Direction.CW) })
 
-                  // Net on the right, shaking when the ball hits it
-                  val hit = part(1.3f, 2.0f)
-                  val shake = if (time > 1.3f) sin(hit * 25f) * (1 - hit) * 7 * d else 0f
-                  val netLeft = card.right - 78 * d
-                  paint.color = Color.argb(150, 255, 255, 255)
-                  paint.strokeWidth = 1.2f * d
-                  for (k in 0..6) {
-                      val x = netLeft + k * 10 * d
-                      canvas.drawLine(x, card.top + 22 * d, x + shake, card.top + 100 * d, paint)
-                      val y = card.top + 22 * d + k * 13 * d
-                      canvas.drawLine(netLeft, y, netLeft + 60 * d + shake, y, paint)
-                  }
+                  val accent = intArrayOf(Color.rgb(74, 222, 128), Color.rgb(250, 204, 21), Color.rgb(239, 68, 68))[e.kind]
 
-                  // Ball flying on a curve and spinning
-                  val fly = part(0.35f, 1.3f)
-                  val x = card.left + 28 * d + (netLeft + 30 * d - card.left - 28 * d) * fly + shake
-                  val y = card.top + 90 * d - sin(fly * PI.toFloat() * 0.8f) * 55 * d +
-                      part(1.5f, 2.1f).pow(2) * 40 * d
-                  drawBall(canvas, x, y, 13 * d, fly * 720f)
+                  // Flash in the event color
+                  paint.color = accent
+                  paint.alpha = (110 * (1 - part(0.7f, 1.6f)) * part(0.4f, 0.7f)).toInt()
+                  canvas.drawRect(card, paint)
+                  paint.alpha = 255
 
-                  // Confetti burst
-                  val burst = part(1.3f, 2.6f)
-                  if (burst > 0f && burst < 1f) {
-                      val colors = intArrayOf(Color.YELLOW, Color.GREEN, Color.CYAN, Color.MAGENTA, Color.WHITE)
-                      for (k in 0 until 40) {
-                          val angle = k * 2.4f
-                          val reach = (40 + k * 37 % 120) * d * (1 - (1 - burst).pow(2))
-                          paint.color = colors[k % colors.size]
-                          paint.alpha = (255 * (1 - burst)).toInt()
-                          canvas.drawCircle(cx + cos(angle) * reach,
-                              card.centerY() + sin(angle) * reach * 0.5f + burst * burst * 30 * d, 3 * d, paint)
-                      }
-                  }
-
-                  // GOAL! pops in, then the score
-                  val pop = overshoot(part(1.35f, 1.85f))
-                  paint.textAlign = Paint.Align.CENTER
-                  paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
-                  if (time > 1.35f) {
-                      paint.color = Color.rgb(74, 222, 128)
-                      paint.textSize = 44 * d * pop * (1f + 0.05f * sin(time * 10))
-                      paint.setShadowLayer(18 * d, 0f, 0f, Color.rgb(34, 197, 94))
-                      canvas.drawText("GOAL!", cx - 10 * d, card.top + 70 * d, paint)
+                  val iconX = 0.14f * s
+                  val iconY = top + 0.19f * s
+                  if (e.kind == 0) {
+                      val fly = part(0.3f, 1.2f)
+                      val x = mix(card.right - 0.1f * s, iconX, fly)
+                      val y = iconY - abs(sin(fly * PI.toFloat() * 2)) * 0.07f * s * (1 - fly)
+                      drawBall(canvas, x, y, 0.06f * s, -fly * 900f)
+                  } else {
+                      // The card flips into place
+                      val flip = part(0.3f, 1.2f)
+                      canvas.save()
+                      canvas.translate(iconX, iconY)
+                      canvas.rotate(-12f * spring(flip))
+                      canvas.scale(abs(cos((1 - flip) * PI.toFloat() * 3)), 1f)
+                      paint.color = accent
+                      paint.setShadowLayer(0.03f * s, 0f, 0f, accent)
+                      canvas.drawRoundRect(RectF(-0.04f * s, -0.058f * s, 0.04f * s, 0.058f * s),
+                          0.012f * s, 0.012f * s, paint)
                       paint.clearShadowLayer()
+                      canvas.restore()
                   }
+
+                  val show = part(0.9f, 1.4f)
+                  val slide = (1 - spring(show)) * 0.08f * s
+                  val textX = 0.25f * s + slide
+                  paint.textAlign = Paint.Align.LEFT
                   paint.typeface = Typeface.DEFAULT_BOLD
+                  paint.color = accent
+                  paint.alpha = (255 * show).toInt()
+                  paint.textSize = 0.048f * s
+                  canvas.drawText(listOf("GOAL!", "YELLOW CARD", "RED CARD")[e.kind], textX, top + 0.15f * s, paint)
                   paint.color = Color.WHITE
-                  paint.alpha = (255 * part(1.8f, 2.3f)).toInt()
-                  paint.textSize = 18 * d
-                  val lift = (1 - part(1.8f, 2.3f)) * 14 * d
-                  canvas.drawText(title, cx, card.top + 114 * d + lift, paint)
-                  logos?.let {
-                      canvas.drawBitmap(it, null,
-                          RectF(card.left + 18 * d, card.top + 18 * d, card.left + 62 * d, card.top + 62 * d), paint)
+                  paint.alpha = (255 * show).toInt()
+                  paint.textSize = 0.058f * s
+                  val room = 0.68f * s
+                  if (paint.measureText(e.player) > room) paint.textSize *= room / paint.measureText(e.player)
+                  canvas.drawText(e.player, textX, top + 0.225f * s, paint)
+                  paint.color = Color.LTGRAY
+                  paint.alpha = (255 * part(1.3f, 1.8f)).toInt()
+                  paint.textSize = 0.038f * s
+                  canvas.drawText(e.score, textX, top + 0.285f * s, paint)
+                  e.logos?.let {
+                      paint.alpha = (255 * show).toInt()
+                      canvas.drawBitmap(it, null, RectF(card.right - 0.17f * s, top + 0.03f * s,
+                          card.right - 0.06f * s, top + 0.14f * s), paint)
                   }
                   paint.alpha = 255
                   canvas.restore()
               }
 
               private fun drawBall(canvas: Canvas, x: Float, y: Float, r: Float, angle: Float) {
-                  paint.style = Paint.Style.FILL
                   paint.color = Color.WHITE
                   canvas.drawCircle(x, y, r, paint)
                   canvas.save()
@@ -486,6 +520,14 @@ jobs:
                   canvas.restore()
               }
           }
+          EOF
+
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/island.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canRetrieveWindowContent="false" />
           EOF
 
           mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
