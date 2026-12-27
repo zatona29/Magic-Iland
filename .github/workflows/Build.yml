@@ -43,8 +43,8 @@ jobs:
                   applicationId 'com.match.capsule'
                   minSdk 26
                   targetSdk 36
-                  versionCode 8
-                  versionName '0.8'
+                  versionCode 9
+                  versionName '0.9'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -58,7 +58,6 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
               <application android:label="Soccer Island" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.DeviceDefault">
                   <activity android:name=".MainActivity" android:exported="true">
@@ -74,6 +73,13 @@ jobs:
                       </intent-filter>
                   </service>
                   <receiver android:name=".NextReceiver" android:exported="false" />
+                      <service android:name=".IslandService" android:exported="true" android:label="Soccer Island"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data android:name="android.accessibilityservice" android:resource="@xml/island" />
+                      </service>
               </application>
           </manifest>
           EOF
@@ -104,15 +110,16 @@ jobs:
                           startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                       })
                       addView(button("تحديث القايمة") { show() })
-                                  addView(button("اسمح بالأنيميشن فوق التطبيقات") {
-                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                              android.net.Uri.parse("package:$packageName")))
+                                  addView(button("فعّل كبسولة الأنيميشن (إمكانية الوصول)") {
+                          startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                       })
-                      addView(button("⚽ جرّب أنيميشن الجول") {
-                          if (Settings.canDrawOverlays(this@MainActivity))
-                              GoalOverlay.show(this@MainActivity, "AHL 1 - 0 ZAM", null)
-                          else Toast.makeText(this@MainActivity, "اسمح بالظهور فوق التطبيقات الأول", Toast.LENGTH_SHORT).show()
+                      fun test(label: String, kind: Int, player: String) = addView(button(label) {
+                          IslandService.instance?.play(IslandEvent(kind, player, "67'  AHL 1 - 0 ZAM", null))
+                              ?: Toast.makeText(this@MainActivity, "فعّل إمكانية الوصول الأول", Toast.LENGTH_SHORT).show()
                       })
+                      test("⚽ جرّب جول", 0, "Emam Ashour")
+                      test("🟨 جرّب كارت أصفر", 1, "Ahmed Fatouh")
+                      test("🟥 جرّب كارت أحمر", 2, "Mohamed Hany")
                       addView(button("إخفاء الكبسولة") {
                           SofaListener.instance?.hide()
                       })
@@ -178,7 +185,6 @@ jobs:
                   refresh()
               }
 
-                  fun testGoal() = GoalOverlay.show(this, "AHL 1 - 0 ZAM", null)
 
               fun hide() {
                   ticker.removeCallbacksAndMessages(null)
@@ -301,27 +307,38 @@ jobs:
                       android.app.PendingIntent.FLAG_IMMUTABLE))
                   manager.notify(1, b.build())
 
+                          val kind = when {
+                      latest.contains("red card", true) -> 2
+                      latest.contains("yellow card", true) -> 1
+                      latest.contains("Goal", true) -> 0
+                      else -> -1
+                  }
                   val prefs = getSharedPreferences("app", MODE_PRIVATE)
-                  val key = "score:${title(sbn)}"
-                  if (latest.contains("Goal", true) && prefs.getString(key, null) != score &&
+                  val key = "event:${title(sbn)}"
+                  if (kind >= 0 && prefs.getString(key, null) != latest &&
                       System.currentTimeMillis() - sbn.postTime < 3 * 60_000L) {
-                      // A heads-up popup would cover the animation, so only use it without the overlay
-                      val goals = if (android.provider.Settings.canDrawOverlays(this)) "goals_quiet" else "goals"
-                      manager.createNotificationChannel(
-                          NotificationChannel(goals, "الأجوال", if (goals == "goals") NotificationManager.IMPORTANCE_HIGH
-                              else NotificationManager.IMPORTANCE_DEFAULT)
-                              .apply { enableVibration(true) })
-                      manager.notify(2, NotificationCompat.Builder(this, goals)
+                      // "41' Goal: 0 - [1] Name" -> Name
+                      val player = scoreRegex.replace(latest.substringAfter(":"), "")
+                          .replace("[", "").replace("]", "").trim()
+                      val heading = listOf("⚽ جووول!", "🟨 كارت أصفر", "🟥 كارت أحمر")[kind]
+                      val island = IslandService.instance
+                      // A heads-up popup would cover the island, so only use it when the island is off
+                      val channel = if (island != null) "events_quiet" else "goals"
+                      manager.createNotificationChannel(NotificationChannel(channel, "الأحداث",
+                          if (island != null) NotificationManager.IMPORTANCE_DEFAULT
+                          else NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) })
+                      manager.notify(2, NotificationCompat.Builder(this, channel)
                           .setSmallIcon(R.drawable.ic_ball)
-                          .setContentTitle("⚽ جووول! $short")
                           .setLargeIcon(logos)
-                          .setContentText(latest)
+                          .setContentTitle("$heading $player")
+                          .setContentText(short)
                           .setAutoCancel(true)
                           .setTimeoutAfter(20_000L)
                           .build())
-                      GoalOverlay.show(this, short, logos)
+                      val at = minuteRegex.find(latest)?.value?.plus("  ") ?: ""
+                      island?.play(IslandEvent(kind, player, "$at$short", logos))
                   }
-                  prefs.edit().putString(key, score).apply()
+                  prefs.edit().putString(key, latest).apply()
 
                   ticker.removeCallbacks(tick)
                   if (now != null && now < 130) ticker.postDelayed(tick, 15_000L)
@@ -335,69 +352,48 @@ jobs:
           }
           EOF
 
-          cat > app/src/main/java/com/match/capsule/GoalOverlay.kt <<'EOF'
+          cat > app/src/main/java/com/match/capsule/IslandService.kt <<'EOF'
           package com.match.capsule
 
+          import android.accessibilityservice.AccessibilityService
           import android.animation.Animator
           import android.animation.AnimatorListenerAdapter
           import android.animation.ValueAnimator
           import android.content.Context
           import android.graphics.*
-          import android.provider.Settings
+          import android.os.Build
           import android.view.Gravity
           import android.view.View
           import android.view.WindowManager
+          import android.view.accessibility.AccessibilityEvent
           import android.view.animation.LinearInterpolator
           import kotlin.math.*
 
-          object GoalOverlay {
-              private var current: View? = null
+          class IslandEvent(val kind: Int, val player: String, val score: String, val logos: Bitmap?)
 
-              fun show(context: Context, title: String, logos: Bitmap?) {
-                  if (!Settings.canDrawOverlays(context) || current != null) return
-                  val app = context.applicationContext
-                  val windows = app.getSystemService(WindowManager::class.java)
-                  val density = app.resources.displayMetrics.density
-                  val view = GoalView(app, title, logos)
+          // Only used to draw above the status bar; it reads nothing from the screen
+          class IslandService : AccessibilityService() {
+              companion object { var instance: IslandService? = null }
+              private var busy = false
+
+              override fun onServiceConnected() { instance = this }
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+              override fun onInterrupt() {}
+              override fun onDestroy() {
+                  instance = null
+                  super.onDestroy()
+              }
+
+              fun play(event: IslandEvent) {
+                  if (busy) return
+                  busy = true
+                  val windows = getSystemService(WindowManager::class.java)
+                  val metrics = resources.displayMetrics
+                  val screen = min(metrics.widthPixels, metrics.heightPixels)
+                  val view = IslandView(this, screen.toFloat(), event)
                   val params = WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.MATCH_PARENT, (170 * density).toInt(),
-                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      screen, (screen * 0.36f).toInt(),
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                           WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                      PixelFormat.TRANSLUCENT)
-                  params.gravity = Gravity.TOP
-                  params.y = (44 * density).toInt()
-                  params.alpha = 0.95f
-                  windows.addView(view, params)
-                  current = view
-                  ValueAnimator.ofFloat(0f, 4.5f).apply {
-                      duration = 4500
-                      interpolator = LinearInterpolator()
-                      addUpdateListener { view.time = it.animatedValue as Float; view.invalidate() }
-                      addListener(object : AnimatorListenerAdapter() {
-                          override fun onAnimationEnd(animation: Animator) {
-                              windows.removeView(view)
-                              current = null
-                          }
-                      })
-                      start()
-                  }
-              }
-          }
-
-          class GoalView(context: Context, private val title: String, private val logos: Bitmap?) : View(context) {
-              var time = 0f
-              private val d = resources.displayMetrics.density
-              private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-              private fun part(from: Float, to: Float) = ((time - from) / (to - from)).coerceIn(0f, 1f)
-              private fun overshoot(x: Float) = 1f + 2.7f * (x - 1).pow(3) + 1.7f * (x - 1).pow(2)
-
-              override fun onDraw(canvas: Canvas) {
-                  val open = overshoot(part(0f, 0.55f)) * (1f - part(4.0f, 4.5f))
-                  if (open <= 0.01f) return
-                  val cx = width / 2f
-                  val w = (110 * d + 230 * d * open).coerceAtMost(width - 12 * d)
-                  val h = 130 * d * open
-  
+        
